@@ -1,0 +1,36 @@
+{
+  "name": "opencode-claude-artifacts",
+  "version": "0.1.0",
+  "description": "OpenCode plugin: read, publish and manage Claude artifacts (claude.ai frames)",
+  "repository": "github:rexdotsh/opencode-claude-artifacts",
+  "bin": {
+    "opencode-claude-artifacts": "./src/cli.ts"
+  },
+  "files": [
+    "src",
+    "!src/**/*.test.ts"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "check": "bun run lint && bun run typecheck && bun test",
+    "fix": "oxlint --fix && oxfmt",
+    "lint": "oxfmt --check && oxlint",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.4.6",
+    "claude-artifacts-sdk": "github:rexdotsh/claude-artifacts-sdk#a594c73791006becc34d112539df0556c63fc3ad",
+    "effect": "4.1.0"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.3",
+    "oxfmt": "0.73.0",
+    "oxlint": "1.88.0",
+    "oxlint-tsgolint": "7.0.2004",
+    "typescript": "7.0.2"
+  },
+  "packageManager": "bun@1.4.4"
+}
