@@ -6,7 +6,7 @@
       "name": "opencode-claude-artifacts",
       "dependencies": {
         "@opencode/plugin": "2.4.6",
-        "claude-artifacts-sdk": "github:rexdotsh/claude-artifacts-sdk#a594c73791006becc34d112539df0556c63fc3ad",
+        "claude-artifacts-sdk": "github:rexdotsh/claude-artifacts-sdk#918b716aa8bf347a2915ab92673eb5927cb08cd3",
         "effect": "4.1.0",
       },
       "devDependencies": {
@@ -335,7 +335,7 @@
 
     "ci-info": ["ci-info@4.5.0", "", {}, "sha512-d1uM8k5UZEyPza1n/MG3ko8nKupKN0KJpFsipgPcgaCCvV+IqIfJ+NzTjetlLM+UcXZx3+cLrNr76+eAO7G1Mw=="],
 
-    "claude-artifacts-sdk": ["claude-artifacts-sdk@github:rexdotsh/claude-artifacts-sdk#a594c73", { "hasInstallScript": true }, "rexdotsh-claude-artifacts-sdk-a594c73", "sha512-sudF4fhq8fbTN1MD97qHhDl3n0C/B6cYtkwivA4H9y/hPrzmpzcLvI9zRSEVDxtCCzjr7Tz+6mXwZbgOxaSrOQ=="],
+    "claude-artifacts-sdk": ["claude-artifacts-sdk@github:rexdotsh/claude-artifacts-sdk#918b716", {}, "rexdotsh-claude-artifacts-sdk-918b716", "sha512-1tWx81knhJAari+dM5McChvC/U122v9UFi05BkSAYy4pm1hlLE3RZli0kbhNzWHNgW6wZNKnzsq6335N5S1FUQ=="],
 
     "cmd-shim": ["cmd-shim@8.0.0", "", {}, "sha512-Jk/BK6NCapZ58BKUxlSI+ouKRbjH1NLZCgJkYoab+vEHUY3f6OzpNBN9u7HFSv9J6TRDGs4PLOHezoKGaFRSCA=="],
 

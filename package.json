@@ -22,7 +22,7 @@
   },
   "dependencies": {
     "@opencode/plugin": "2.4.6",
-    "claude-artifacts-sdk": "github:rexdotsh/claude-artifacts-sdk#a594c73791006becc34d112539df0556c63fc3ad",
+    "claude-artifacts-sdk": "github:rexdotsh/claude-artifacts-sdk#918b716aa8bf347a2915ab92673eb5927cb08cd3",
     "effect": "4.1.0"
   },
   "devDependencies": {
