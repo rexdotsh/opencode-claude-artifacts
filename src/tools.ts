@@ -107,10 +107,30 @@ const listed = (lines: readonly string[]): string[] =>
     ? [...lines]
     : [...lines.slice(0, LISTED), `…and ${lines.length - LISTED} more`];
 
-const cut = (text: string, max: number, savedAt: string | undefined): string =>
-  text.length <= max
-    ? text
-    : `${text.slice(0, max)}\n[cut: the first ${max} of ${text.length} characters${savedAt === undefined ? "" : `; the whole file is ${savedAt}`}]`;
+const NOTE_ROOM = 400;
+
+/**
+ * The read's reply within `max` characters: the file's text gets what the
+ * header and listing leave, and whatever is cut says so.
+ */
+const bounded = (
+  max: number,
+  parts: { head: string; title: string; text: string; savedAt: string | undefined },
+): string => {
+  const head =
+    parts.head.length <= max / 2
+      ? parts.head
+      : `${parts.head.slice(0, Math.floor(max / 2))}\n[listing cut]\n`;
+  const room = Math.max(0, max - head.length - parts.title.length - NOTE_ROOM);
+  const text =
+    parts.text.length <= room
+      ? parts.text
+      : `${parts.text.slice(0, room)}\n[cut: the first ${room} of ${parts.text.length} characters${parts.savedAt === undefined ? "" : `; the whole file is ${parts.savedAt}`}]`;
+  const reply = `${head}\n${parts.title}\n${text}`;
+  return reply.length <= max
+    ? reply
+    : `${reply.slice(0, Math.max(0, max - 30))}\n[reply cut]`.slice(0, max);
+};
 
 const kib = (bytes: number | null): string =>
   bytes === null ? "" : `${Math.ceil(bytes / 1024)} KiB`;
@@ -158,7 +178,7 @@ export const createTools = (
       const saved =
         settings.saveDir === null
           ? []
-          : await saveFiles(settings.saveDir, artifact.uuid, artifact.files);
+          : await saveFiles(settings.saveDir, artifact, artifact.files);
       const savedAt = new Map(artifact.files.map((file, index) => [file.path, saved[index]]));
       const listing = artifact.manifest.map((file) => {
         const where = savedAt.get(file.path);
@@ -170,23 +190,25 @@ export const createTools = (
           : artifact.skipped.map((file) => `- ${file.path}: ${file.reason}`);
       const file = artifact.files.find((candidate) => candidate.path === path);
       const skipped = artifact.skipped.find((candidate) => candidate.path === path);
-      const where = savedAt.get(path);
-      const body =
-        file === undefined
-          ? skipped === undefined
-            ? `${path} isn't one of its files.`
-            : `${path} wasn't read (${skipped.reason}).`
-          : file.encoding === "utf8"
-            ? `--- ${path} (${file.from}) ---\n${cut(file.text, settings.maxReadChars, where)}`
-            : `${path} is binary (${file.contentType ?? "unknown type"}, ${kib(file.bytes.byteLength)}).`;
-      return [
-        header(artifact),
-        `Files (${listing.length}):`,
-        ...listed(listing),
-        ...(notRead.length === 0 ? [] : ["Not read:", ...listed(notRead)]),
-        "",
-        body,
-      ].join("\n");
+      return bounded(settings.maxReadChars, {
+        head: [
+          header(artifact),
+          `Files (${listing.length}):`,
+          ...listed(listing),
+          ...(notRead.length === 0 ? [] : ["Not read:", ...listed(notRead)]),
+          "",
+        ].join("\n"),
+        title: `--- ${path}${file === undefined ? "" : ` (${file.from})`} ---`,
+        text:
+          file === undefined
+            ? skipped === undefined
+              ? `${path} isn't one of its files.`
+              : `${path} wasn't read (${skipped.reason}).`
+            : file.encoding === "utf8"
+              ? file.text
+              : `${path} is binary (${file.contentType ?? "unknown type"}, ${kib(file.bytes.byteLength)}).`,
+        savedAt: savedAt.get(path),
+      });
     },
 
     publish: async ({ path, url: id, title, mode }, signal, assert) => {

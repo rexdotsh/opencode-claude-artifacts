@@ -52,7 +52,7 @@ All under the `claude_artifacts` namespace:
 
 | Tool | Does |
 |---|---|
-| `read` | An artifact's title, version, audience, file list, and one file's source (`index.html` by default), cut at `maxReadChars` with a note. With `saveDir`, every file is also saved there in full, as `artifact-<uuid>-<index>-<path with / and other symbols as _>`, and the result names each saved path; a symlink at that name is replaced, never written through |
+| `read` | An artifact's title, version, audience, file list, and one file's source (`index.html` by default); the whole reply stays within `maxReadChars`, and anything cut says so. With `saveDir`, every file read is also saved there in full, as `artifact-<uuid>-<version>-<read id>-<index>-<path with / and other symbols as _>`, and the reply names each saved path. The directory is opened once and must not be a symlink; files are written through it to a temp name and renamed into place. Files over the SDK's size limits (32 MiB each, 64 MiB a read) are listed under "Not read" |
 | `publish` | Publishes an `.html` file, or a directory with an `index.html` and its assets (dotfiles, `node_modules` and symlinks are left out), as a new artifact or an update to one of yours (`patch` by default, or `replace`) |
 | `list` | Your artifacts, ones shared with you, or both; 50 a page |
 | `versions` | An artifact's version history (owner only) |
