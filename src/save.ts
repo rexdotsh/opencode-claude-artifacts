@@ -68,13 +68,9 @@ const removeStaleTemps = async (base: string): Promise<void> => {
 
 const matches = async (path: string, bytes: Uint8Array): Promise<boolean> => {
   try {
-    const handle = await open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    try {
-      const info = await handle.stat();
-      return info.isFile() && info.size === bytes.length && (await handle.readFile()).equals(bytes);
-    } finally {
-      await handle.close();
-    }
+    await using handle = await open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    const info = await handle.stat();
+    return info.isFile() && info.size === bytes.length && (await handle.readFile()).equals(bytes);
   } catch (error) {
     if (codeOf(error) === "ENOENT" || codeOf(error) === "ELOOP") {
       return false;
@@ -103,21 +99,22 @@ const save = async (base: string, name: string, bytes: Uint8Array): Promise<void
   }
 };
 
-/** Saves each file of one read under `dir`; returns where each one landed, in order. */
-export const saveFiles = async (dir: string, artifact: Artifact): Promise<string[]> => {
+export const saveFiles = async (dir: string, artifact: Artifact): Promise<Map<string, string>> => {
   const pinned = await pinDirectory(dir);
   try {
     await removeStaleTemps(pinned.base);
-    const saved: string[] = [];
+    const saved = new Map<string, string>();
+    let next = 0;
     // The SDK returns files in manifest order, omitting failed downloads.
     for (const [index, entry] of artifact.manifest.entries()) {
-      const file = artifact.files[saved.length];
+      const file = artifact.files[next];
       if (file?.path !== entry.path) {
         continue;
       }
       const name = savedName(artifact.uuid, artifact.version, index, file.path);
       await save(pinned.base, name, bytesOf(file));
-      saved.push(join(dir, name));
+      saved.set(file.path, join(dir, name));
+      next++;
     }
     return saved;
   } finally {

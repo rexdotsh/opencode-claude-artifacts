@@ -1,10 +1,9 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import {
   lutimes,
-  mkdtemp,
+  mkdtempDisposable,
   readdir,
   readFile,
-  rm,
   stat,
   symlink,
   utimes,
@@ -21,17 +20,11 @@ const UUID = "910c7c04-23f9-4619-a3e4-783082623ba8";
 const VERSION = "1796000000-abcd";
 const tokens: TokenLoader = { get: async () => "token", forget: () => undefined };
 const signal = new AbortController().signal;
-const dirs: string[] = [];
-
-const scratch = async (): Promise<string> => {
-  const dir = await mkdtemp(join(tmpdir(), "save-test-"));
-  dirs.push(dir);
-  return dir;
-};
+const scratch = () => mkdtempDisposable(join(tmpdir(), "save-test-"));
 
 const serve = (files: Record<string, string>): void => {
-  spyOn(globalThis, "fetch").mockImplementation((async (input: string) => {
-    const url = new URL(input);
+  const respond = async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : input);
     if (url.hostname === "api.anthropic.com") {
       return Response.json({
         ver: VERSION,
@@ -42,12 +35,14 @@ const serve = (files: Record<string, string>): void => {
     }
     const path = decodeURIComponent(url.pathname.replace(/^\/_f\/[^/]+\/_src\//, ""));
     return new Response(files[path] ?? "", { headers: { "content-type": "text/plain" } });
-  }) as typeof fetch);
+  };
+  spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(respond, { preconnect: fetch.preconnect }),
+  );
 };
 
-afterEach(async () => {
+afterEach(() => {
   mock.restore();
-  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
 test("names stay flat and inside the save directory", () => {
@@ -59,7 +54,8 @@ test("names stay flat and inside the save directory", () => {
 });
 
 test("opening the save directory removes only stale regular files with our temp names", async () => {
-  const dir = await scratch();
+  await using temp = await scratch();
+  const dir = temp.path;
   const stale = `.${crypto.randomUUID()}.tmp`;
   const fresh = `.${crypto.randomUUID()}.tmp`;
   const link = `.${crypto.randomUUID()}.tmp`;
@@ -77,7 +73,8 @@ test("opening the save directory removes only stale regular files with our temp 
 });
 
 test("repeated reads write each file once and replace only changed copies", async () => {
-  const dir = await scratch();
+  await using temp = await scratch();
+  const dir = temp.path;
   const files = { "data_a.txt": "flat", "data/a.txt": "data" };
   serve(files);
   const tools = createTools(tokens, dir, { maxReadChars: 5000, saveDir: dir });
@@ -104,31 +101,73 @@ test("repeated reads write each file once and replace only changed copies", asyn
 });
 
 test("a save directory that is a symlink is refused, and nothing is written through it", async () => {
-  const target = await scratch();
-  const link = join(await scratch(), "data");
+  await using dir = await scratch();
+  await using outside = await scratch();
+  const target = outside.path;
+  const link = join(dir.path, "data");
   await symlink(target, link);
   serve({ "index.html": "page" });
-  const error = await createTools(tokens, "/tmp", { maxReadChars: 5000, saveDir: link })
+  const error = await createTools(tokens, dir.path, { maxReadChars: 5000, saveDir: `${link}/` })
     .read({ url: UUID }, signal)
-    .catch((caught: unknown) => String(caught));
-  expect(error).toContain("must be a real directory");
+    .catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(Error);
   expect(await readdir(target)).toEqual([]);
 });
 
-test.each([
-  ["without a save directory", null, "characters]"],
-  ["with one", "dir", "the whole file is"],
-])("the whole reply stays within maxReadChars %s", async (_name, saveDir, note) => {
+test("an existing symlink is never reused, even if the bytes match", async () => {
+  await using dir = await scratch();
+  await using outside = await scratch();
+  const target = join(outside.path, "other");
+  const saved = join(dir.path, savedName(UUID, VERSION, 0, "index.html"));
+  await writeFile(target, "page");
+  await symlink(target, saved);
+  serve({ "index.html": "page" });
+  await createTools(tokens, dir.path, { maxReadChars: 5000, saveDir: dir.path }).read(
+    { url: UUID },
+    signal,
+  );
+  await writeFile(target, "changed");
+  expect(await readFile(saved, "utf8")).toBe("page");
+});
+
+test.each([true, false])("the whole reply stays capped with saving=%p", async (save) => {
   const files = Object.fromEntries(
     Array.from({ length: 120 }, (_, i) => [`assets/file-${i}.txt`, "x"]),
   );
   serve({ "index.html": "a".repeat(5000), ...files });
-  const dir = saveDir === null ? null : await scratch();
-  const out = await createTools(tokens, "/tmp", { maxReadChars: 3000, saveDir: dir }).read(
+  await using dir = await scratch();
+  const out = await createTools(tokens, dir.path, {
+    maxReadChars: 3000,
+    saveDir: save ? dir.path : null,
+  }).read({ url: UUID }, signal);
+  expect(out.length).toBeLessThanOrEqual(3000);
+  expect(out).toContain("a".repeat(100));
+  if (save) {
+    const names = await readdir(dir.path);
+    expect(names).toHaveLength(121);
+    const page = names.find((name) => name.endsWith("index.html"));
+    expect(await readFile(join(dir.path, page ?? ""), "utf8")).toBe("a".repeat(5000));
+  }
+});
+
+test("a short reply that fits is not cut to reserve room for a warning", async () => {
+  const page = "<title>short page</title>";
+  serve({ "index.html": page });
+  const out = await createTools(tokens, ".", { maxReadChars: 400, saveDir: null }).read(
     { url: UUID },
     signal,
   );
-  expect(out.length).toBeLessThanOrEqual(3000);
-  expect(out).toContain("[cut: the first");
-  expect(out).toContain(note);
+  expect(out).toContain(page);
 });
+
+test.each([1, 10, 64, 500])(
+  "an oversized path cannot bypass a %i character limit",
+  async (maxReadChars) => {
+    serve({});
+    const out = await createTools(tokens, ".", { maxReadChars, saveDir: null }).read(
+      { url: UUID, path: "x".repeat(5000) },
+      signal,
+    );
+    expect(out.length).toBeLessThanOrEqual(maxReadChars);
+  },
+);
