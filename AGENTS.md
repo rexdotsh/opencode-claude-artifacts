@@ -8,6 +8,7 @@ An OpenCode V2 plugin (`@opencode/plugin`) that reads, publishes and manages Cla
 |---|---|
 | `src/index.ts` | The plugin: registers the tools under the `claude_artifacts` namespace, and the delete permission hook |
 | `src/tools.ts` | What each tool does and says; input schemas (Effect Schema, which `@opencode/plugin` takes) |
+| `src/settings.ts`, `src/save.ts` | `read`'s options (`maxReadChars`, `saveDir`) and saving files under `saveDir` |
 | `src/token.ts` | Loads the token once: `tokenCommand`, else `CLAUDE_ARTIFACTS_TOKEN`, else the login file |
 | `src/files.ts` | Collects a local page or directory to publish |
 | `src/login.ts`, `src/cli.ts` | The `opencode-claude-artifacts login` helper |

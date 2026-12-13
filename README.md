@@ -17,6 +17,10 @@ Add it to `opencode.json(c)` (global or per project). OpenCode installs it from 
       "options": {
         // Optional: run once to get the token, without a shell. Here, from 1Password.
         "tokenCommand": ["op", "read", "op://Personal/Claude artifacts token/credential"],
+        // Optional: most characters of a file's text `read` returns (default 20000).
+        "maxReadChars": 20000,
+        // Optional: `read` also saves every file of the artifact here, in full.
+        "saveDir": "/absolute/path/for/artifact-files",
       },
     },
   ],
@@ -48,7 +52,7 @@ All under the `claude_artifacts` namespace:
 
 | Tool | Does |
 |---|---|
-| `read` | An artifact's title, version, audience, file list, and one file's source (`index.html` by default). Text only; binary files are named |
+| `read` | An artifact's title, version, audience, file list, and one file's source (`index.html` by default), cut at `maxReadChars` with a note. With `saveDir`, every file is also saved there in full, as `artifact-<uuid>-<index>-<path with / and other symbols as _>`, and the result names each saved path; a symlink at that name is replaced, never written through |
 | `publish` | Publishes an `.html` file, or a directory with an `index.html` and its assets (dotfiles, `node_modules` and symlinks are left out), as a new artifact or an update to one of yours (`patch` by default, or `replace`) |
 | `list` | Your artifacts, ones shared with you, or both; 50 a page |
 | `versions` | An artifact's version history (owner only) |

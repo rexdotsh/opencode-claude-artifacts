@@ -6,6 +6,7 @@ import { createTools } from "./tools.js";
 const TOKEN = "sk-ant-oat01-secret-token";
 const UUID = "910c7c04-23f9-4619-a3e4-783082623ba8";
 const signal = new AbortController().signal;
+const SETTINGS = { maxReadChars: 20_000, saveDir: null };
 
 const loader = (): TokenLoader & { forgotten: number } => {
   const tokens = { forgotten: 0, get: async () => TOKEN, forget: () => (tokens.forgotten += 1) };
@@ -21,7 +22,7 @@ afterEach(() => {
 test("a rejected token reads as expired, is forgotten, and never appears in the error", async () => {
   spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ token: TOKEN }, { status: 401 }));
   const tokens = loader();
-  const error = await createTools(tokens, "/tmp")
+  const error = await createTools(tokens, "/tmp", SETTINGS)
     .read({ url: UUID }, signal)
     .catch((caught: unknown) => String(caught));
   expect(error).toContain("expired or was revoked");
@@ -48,7 +49,7 @@ test.each([
       throw new Error("rejected");
     }
   };
-  await createTools(loader(), "/tmp")
+  await createTools(loader(), "/tmp", SETTINGS)
     .delete({ url: UUID }, signal, assert)
     .catch(() => undefined);
   expect(asked).toEqual([`claude_artifact_delete ${UUID}`]);

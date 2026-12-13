@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin";
 
+import { readSettings } from "./settings.js";
 import { createTokenLoader, tokenSource } from "./token.js";
 import { type Assert, createTools, DELETE_ACTION, inputs } from "./tools.js";
 
@@ -14,7 +15,11 @@ export default Plugin.define({
     if (typeof source === "string") {
       throw new Error(`claude-artifacts plugin: ${source}`);
     }
-    const tools = createTools(createTokenLoader(source), ctx.location.directory);
+    const settings = readSettings(ctx.options);
+    if (typeof settings === "string") {
+      throw new Error(`claude-artifacts plugin: ${settings}`);
+    }
+    const tools = createTools(createTokenLoader(source), ctx.location.directory, settings);
     const assertFor =
       (context: ToolCall): Assert =>
       (action, resource, metadata) =>
@@ -42,8 +47,7 @@ export default Plugin.define({
       const options = { namespace: NAMESPACE };
       editor.add({
         name: "read",
-        description:
-          "Read a Claude artifact (a claude.ai/artifact link): its title, version, file list and one file's source, index.html by default. Use it for every claude.ai artifact link instead of fetching the page.",
+        description: `Read a Claude artifact (a claude.ai/artifact link): its title, version, file list and one file's source, index.html by default, up to ${settings.maxReadChars} characters${settings.saveDir === null ? "" : `; every file is also saved in full under ${settings.saveDir}`}. Use it for every claude.ai artifact link instead of fetching the page.`,
         input: inputs.read,
         options,
         execute: async (input, context) => ({ content: await tools.read(input, context.signal) }),

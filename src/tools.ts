@@ -15,9 +15,10 @@ import {
 import { Schema } from "effect";
 
 import { localFiles } from "./files.js";
+import { saveFiles } from "./save.js";
+import type { ReadSettings } from "./settings.js";
 import type { TokenLoader } from "./token.js";
 
-const OUTPUT_CAP = 50_000;
 export const DELETE_ACTION = "claude_artifact_delete";
 const PUBLISH_ACTION = "claude_artifact_publish";
 const NOT_SHARED =
@@ -98,10 +99,18 @@ export type Assert = (
   metadata: Record<string, string>,
 ) => Promise<void>;
 
-const capped = (text: string): string =>
-  text.length <= OUTPUT_CAP
+const LISTED = 50;
+
+/** At most LISTED lines, then how many more there are. */
+const listed = (lines: readonly string[]): string[] =>
+  lines.length <= LISTED
+    ? [...lines]
+    : [...lines.slice(0, LISTED), `…and ${lines.length - LISTED} more`];
+
+const cut = (text: string, max: number, savedAt: string | undefined): string =>
+  text.length <= max
     ? text
-    : `${text.slice(0, OUTPUT_CAP)}\n[cut at ${OUTPUT_CAP} characters of ${text.length}]`;
+    : `${text.slice(0, max)}\n[cut: the first ${max} of ${text.length} characters${savedAt === undefined ? "" : `; the whole file is ${savedAt}`}]`;
 
 const kib = (bytes: number | null): string =>
   bytes === null ? "" : `${Math.ceil(bytes / 1024)} KiB`;
@@ -117,7 +126,11 @@ const header = (artifact: Artifact): string =>
     artifact.url,
   ].join("\n");
 
-export const createTools = (tokens: TokenLoader, directory: string): Tools => {
+export const createTools = (
+  tokens: TokenLoader,
+  directory: string,
+  settings: ReadSettings,
+): Tools => {
   // Every call gets the token once and turns a failure into the error the model sees.
   const call = async <T>(run: (token: string) => Promise<Result<T>>): Promise<{ ok: true } & T> => {
     const result = await run(await tokens.get());
@@ -135,25 +148,45 @@ export const createTools = (tokens: TokenLoader, directory: string): Tools => {
 
   return {
     read: async ({ url: id, path = "index.html" }, signal) => {
+      // With a save directory every file is fetched and saved; otherwise only the one asked for.
       const { artifact } = await call((token) =>
-        readArtifact(token, id, { signal, select: (file) => file.path === path }),
+        readArtifact(token, id, {
+          signal,
+          ...(settings.saveDir === null && { select: (file) => file.path === path }),
+        }),
       );
-      const listing = artifact.manifest.map((file) =>
-        `- ${file.path}  ${file.contentType ?? "?"}  ${kib(file.size)}`.trimEnd(),
-      );
-      const file = artifact.files[0];
-      const skipped = artifact.skipped[0];
+      const saved =
+        settings.saveDir === null
+          ? []
+          : await saveFiles(settings.saveDir, artifact.uuid, artifact.files);
+      const savedAt = new Map(artifact.files.map((file, index) => [file.path, saved[index]]));
+      const listing = artifact.manifest.map((file) => {
+        const where = savedAt.get(file.path);
+        return `- ${file.path}  ${file.contentType ?? "?"}  ${kib(file.size)}${where === undefined ? "" : `  saved: ${where}`}`.trimEnd();
+      });
+      const notRead =
+        settings.saveDir === null
+          ? []
+          : artifact.skipped.map((file) => `- ${file.path}: ${file.reason}`);
+      const file = artifact.files.find((candidate) => candidate.path === path);
+      const skipped = artifact.skipped.find((candidate) => candidate.path === path);
+      const where = savedAt.get(path);
       const body =
         file === undefined
           ? skipped === undefined
             ? `${path} isn't one of its files.`
             : `${path} wasn't read (${skipped.reason}).`
           : file.encoding === "utf8"
-            ? `--- ${path} (${file.from}) ---\n${file.text}`
+            ? `--- ${path} (${file.from}) ---\n${cut(file.text, settings.maxReadChars, where)}`
             : `${path} is binary (${file.contentType ?? "unknown type"}, ${kib(file.bytes.byteLength)}).`;
-      return capped(
-        [header(artifact), `Files (${listing.length}):`, ...listing, "", body].join("\n"),
-      );
+      return [
+        header(artifact),
+        `Files (${listing.length}):`,
+        ...listed(listing),
+        ...(notRead.length === 0 ? [] : ["Not read:", ...listed(notRead)]),
+        "",
+        body,
+      ].join("\n");
     },
 
     publish: async ({ path, url: id, title, mode }, signal, assert) => {
