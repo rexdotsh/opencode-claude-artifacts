@@ -1,27 +1,17 @@
 import { constants } from "node:fs";
-import { mkdir, open, realpath, rename, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, realpath, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { ArtifactFile } from "claude-artifacts-sdk";
+import type { Artifact, ArtifactFile } from "claude-artifacts-sdk";
 
 const NAME_MAX = 200;
-const { O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_RDONLY, O_WRONLY } = constants;
+const TEMP_NAME = /^\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/;
+const TEMP_MAX_AGE_MS = 60 * 60 * 1000;
+const { O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } = constants;
 
-/**
- * A flat file name for one file of one read: no directories, so no traversal, and
- * the version and read ID keep two reads, even of the same version, apart.
- */
-export const savedName = (
-  uuid: string,
-  version: string,
-  readId: string,
-  index: number,
-  path: string,
-): string =>
-  `artifact-${uuid}-${version}-${readId}-${index}-${path.replaceAll(/[^\w.-]/g, "_")}`.slice(
-    0,
-    NAME_MAX,
-  );
+// Version IDs can contain hyphens but not dots. Keep the index before the lossy path.
+export const savedName = (uuid: string, version: string, index: number, path: string): string =>
+  `artifact-${uuid}-${version}.${index}-${path.replaceAll(/[^\w.-]/g, "_")}`.slice(0, NAME_MAX);
 
 const bytesOf = (file: ArtifactFile): Uint8Array =>
   file.encoding === "utf8" ? new TextEncoder().encode(file.text) : file.bytes;
@@ -33,7 +23,11 @@ const codeOf = (error: unknown): string | null =>
 // written through that open directory (`/proc/self/fd`), so swapping the
 // directory for a link mid-read reaches nothing outside it. Where there's no
 // /proc, the path is used only while it still resolves to the opened directory.
-const pinDirectory = async (dir: string): Promise<{ base: string; close: () => Promise<void> }> => {
+const pinDirectory = async (
+  saveDir: string,
+): Promise<{ base: string; close: () => Promise<void> }> => {
+  // A trailing slash or /. would make O_NOFOLLOW check the wrong component.
+  const dir = join(saveDir, ".");
   await mkdir(dir, { recursive: true });
   const handle = await open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW).catch((error: unknown) => {
     throw new Error(
@@ -58,18 +52,51 @@ const pinDirectory = async (dir: string): Promise<{ base: string; close: () => P
   return { base: viaProc ? proc : dir, close: () => handle.close() };
 };
 
-// A fresh temp file that refuses to follow a link, renamed into place once
-// complete, so a reader never sees a half-written file.
-const writeNew = async (base: string, name: string, bytes: Uint8Array): Promise<void> => {
-  const temp = join(base, `.${name.slice(0, 150)}.${crypto.randomUUID()}.tmp`);
+const removeStaleTemps = async (base: string): Promise<void> => {
+  const cutoff = Date.now() - TEMP_MAX_AGE_MS;
+  for (const name of await readdir(base)) {
+    if (!TEMP_NAME.test(name)) {
+      continue;
+    }
+    const path = join(base, name);
+    const info = await lstat(path, { throwIfNoEntry: false });
+    if (info?.isFile() && info.mtimeMs < cutoff) {
+      await rm(path, { force: true });
+    }
+  }
+};
+
+const matches = async (path: string, bytes: Uint8Array): Promise<boolean> => {
+  try {
+    const handle = await open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    try {
+      const info = await handle.stat();
+      return info.isFile() && info.size === bytes.length && (await handle.readFile()).equals(bytes);
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    if (codeOf(error) === "ENOENT" || codeOf(error) === "ELOOP") {
+      return false;
+    }
+    throw error;
+  }
+};
+
+const save = async (base: string, name: string, bytes: Uint8Array): Promise<void> => {
+  const target = join(base, name);
+  if (await matches(target, bytes)) {
+    return;
+  }
+  const temp = join(base, `.${crypto.randomUUID()}.tmp`);
   const handle = await open(temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o644);
   try {
-    await handle.writeFile(bytes);
-  } finally {
-    await handle.close();
-  }
-  try {
-    await rename(temp, join(base, name));
+    try {
+      await handle.writeFile(bytes);
+    } finally {
+      await handle.close();
+    }
+    await rename(temp, target);
   } catch (error) {
     await rm(temp, { force: true });
     throw error;
@@ -77,18 +104,19 @@ const writeNew = async (base: string, name: string, bytes: Uint8Array): Promise<
 };
 
 /** Saves each file of one read under `dir`; returns where each one landed, in order. */
-export const saveFiles = async (
-  dir: string,
-  artifact: { uuid: string; version: string },
-  files: readonly ArtifactFile[],
-): Promise<string[]> => {
-  const readId = crypto.randomUUID().slice(0, 8);
+export const saveFiles = async (dir: string, artifact: Artifact): Promise<string[]> => {
   const pinned = await pinDirectory(dir);
   try {
+    await removeStaleTemps(pinned.base);
     const saved: string[] = [];
-    for (const [index, file] of files.entries()) {
-      const name = savedName(artifact.uuid, artifact.version, readId, index, file.path);
-      await writeNew(pinned.base, name, bytesOf(file));
+    // The SDK returns files in manifest order, omitting failed downloads.
+    for (const [index, entry] of artifact.manifest.entries()) {
+      const file = artifact.files[saved.length];
+      if (file?.path !== entry.path) {
+        continue;
+      }
+      const name = savedName(artifact.uuid, artifact.version, index, file.path);
+      await save(pinned.base, name, bytesOf(file));
       saved.push(join(dir, name));
     }
     return saved;
