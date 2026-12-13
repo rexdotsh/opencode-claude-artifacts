@@ -73,9 +73,19 @@ Directory uploads skip hidden entries, `node_modules`, symlinks and unknown file
 
 Set `saveDir` to an absolute directory path to download all files within the SDK limits (32 MiB per file, 64 MiB per read). The directory must not be a symlink. Files are saved in full as `artifact-<uuid>-<version>.<manifest index>-<flattened path>`. Reading the same version reuses identical copies and atomically replaces changed ones, including local edits. Other versions stay on disk.
 
+Each time the plugin opens `saveDir`, it removes abandoned temporary files older than one hour. Only regular files named `.<lowercase UUID v4>.tmp` qualify.
+
 ## Permissions
 
-`delete` asks every time unless a rule denies `claude_artifact_delete`. `publish` checks `claude_artifact_publish` against the absolute path. To ask before uploading, add this rule:
+`delete` asks every time unless a rule denies `claude_artifact_delete`.
+
+`publish` reads the local files to determine the title, then checks `claude_artifact_publish` before sending anything. The rule and saved approval match one resource containing the target UUID (or `new`), effective mode, absolute path and title. For example:
+
+```text
+target=new&mode=replace&path=%2Fwork%2Freport.html&title=Q3+report
+```
+
+Values use URL form encoding, with literal `*` encoded as `%2A`. Replace old path-only rules, including denials, with patterns for this format. To ask before every upload unless a more specific rule allows it:
 
 ```jsonc
 {
