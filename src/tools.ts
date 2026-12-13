@@ -1,4 +1,4 @@
-import { isAbsolute, resolve } from "node:path";
+import { resolve } from "node:path";
 
 import {
   deleteArtifact,
@@ -134,7 +134,7 @@ export const createTools = (
     },
 
     publish: async ({ path, url: id, title, mode }, signal, assert) => {
-      const absolute = isAbsolute(path) ? path : resolve(directory, path);
+      const absolute = resolve(directory, path);
       await assert(PUBLISH_ACTION, absolute, id === undefined ? {} : { url: id });
       const local = await localFiles(absolute);
       if (typeof local === "string") {
@@ -206,18 +206,15 @@ export const createTools = (
         url: artifact.url,
         title: artifact.title ?? "Untitled",
       });
-      await call((token) => deleteArtifact(token, artifact.url, { signal }));
+      await call((token) => deleteArtifact(token, artifact.uuid, { signal }));
       return `Deleted "${artifact.title ?? "Untitled"}" (${artifact.url}).`;
     },
   };
 };
 
 const failureText = (failure: Failure): string => {
-  if (failure.reason === "not_found" || failure.reason === "link_only") {
-    return `That artifact can't be read with this account: ${failure.message}.`;
-  }
   if (failure.reason === "rate_limited" && failure.retryAfterSeconds !== null) {
     return `${failure.message}; retry in ${failure.retryAfterSeconds}s.`;
   }
-  return `${failure.message}.`;
+  return failure.message;
 };

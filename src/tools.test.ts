@@ -1,4 +1,7 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { mkdtempDisposable, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import type { TokenLoader } from "./token.js";
 import { createTools } from "./tools.js";
@@ -34,24 +37,45 @@ test.each([
   ["approved", true, ["GET", "DELETE"]],
   ["refused", false, ["GET"]],
 ])("a delete the user %s", async (_name, approved, methods) => {
-  const sent: string[] = [];
-  spyOn(globalThis, "fetch").mockImplementation((async (
-    _url: RequestInfo | URL,
-    init?: RequestInit,
-  ) => {
-    sent.push(init?.method ?? "GET");
-    return init?.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json(boot);
-  }) as typeof fetch);
+  const sent = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json(boot))
+    .mockResolvedValue(new Response(null, { status: 204 }));
+  const denied = new Error("rejected");
   const asked: string[] = [];
   const assert = async (action: string, resource: string): Promise<void> => {
     asked.push(`${action} ${resource}`);
     if (!approved) {
-      throw new Error("rejected");
+      throw denied;
     }
   };
-  await createTools(loader(), "/tmp", SETTINGS)
+  const result = await createTools(loader(), ".", SETTINGS)
     .delete({ url: UUID }, signal, assert)
-    .catch(() => undefined);
+    .catch((error: unknown) => error);
+  if (approved) {
+    expect(typeof result).toBe("string");
+  } else {
+    expect(result).toBe(denied);
+  }
   expect(asked).toEqual([`claude_artifact_delete ${UUID}`]);
-  expect(sent).toEqual(methods);
+  expect(sent.mock.calls.map(([, init]) => init?.method)).toEqual(methods);
+  for (const [url] of sent.mock.calls) {
+    expect(new URL(url instanceof Request ? url.url : url).pathname).toEndWith(`/${UUID}`);
+  }
+});
+
+test("a refused publish never sends the local file", async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), "publish-"));
+  const page = join(dir.path, "private.html");
+  await writeFile(page, "private");
+  const sent = spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected upload"));
+  const denied = new Error("denied");
+  const result = await createTools(loader(), dir.path, SETTINGS)
+    .publish({ path: "private.html" }, signal, async (action, resource) => {
+      expect(action).toBe("claude_artifact_publish");
+      expect(resource).toBe(page);
+      throw denied;
+    })
+    .catch((error: unknown) => error);
+  expect(result).toBe(denied);
+  expect(sent).not.toHaveBeenCalled();
 });
