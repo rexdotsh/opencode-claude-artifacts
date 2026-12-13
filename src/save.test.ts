@@ -1,5 +1,15 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import { mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import {
+  lutimes,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -46,6 +56,24 @@ test("names stay flat and inside the save directory", () => {
     expect(name).not.toContain("/");
     expect(name).not.toContain("\\");
   }
+});
+
+test("opening the save directory removes only stale regular files with our temp names", async () => {
+  const dir = await scratch();
+  const stale = `.${crypto.randomUUID()}.tmp`;
+  const fresh = `.${crypto.randomUUID()}.tmp`;
+  const link = `.${crypto.randomUUID()}.tmp`;
+  const other = [".notes.tmp", `${crypto.randomUUID()}.tmp`, `${stale}.bak`, "page.html"];
+  for (const name of [stale, ...other]) {
+    await writeFile(join(dir, name), "old");
+    await utimes(join(dir, name), 1, 1);
+  }
+  await writeFile(join(dir, fresh), "in progress");
+  await symlink(join(dir, "page.html"), join(dir, link));
+  await lutimes(join(dir, link), 1, 1);
+  serve({});
+  await createTools(tokens, dir, { maxReadChars: 5000, saveDir: dir }).read({ url: UUID }, signal);
+  expect((await readdir(dir)).toSorted()).toEqual([fresh, link, ...other].toSorted());
 });
 
 test("repeated reads write each file once and replace only changed copies", async () => {

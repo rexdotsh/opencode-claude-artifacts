@@ -1,10 +1,12 @@
 import { constants } from "node:fs";
-import { mkdir, open, realpath, rename, rm, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { lstat, mkdir, open, readdir, realpath, rename, rm, stat } from "node:fs/promises";
+import { join } from "node:path";
 
 import type { Artifact, ArtifactFile } from "claude-artifacts-sdk";
 
 const NAME_MAX = 200;
+const TEMP_NAME = /^\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tmp$/;
+const TEMP_MAX_AGE_MS = 60 * 60 * 1000;
 const { O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } = constants;
 
 // Version IDs can contain hyphens but not dots. Keep the index before the lossy path.
@@ -21,7 +23,11 @@ const codeOf = (error: unknown): string | null =>
 // written through that open directory (`/proc/self/fd`), so swapping the
 // directory for a link mid-read reaches nothing outside it. Where there's no
 // /proc, the path is used only while it still resolves to the opened directory.
-const pinDirectory = async (dir: string): Promise<{ base: string; close: () => Promise<void> }> => {
+const pinDirectory = async (
+  saveDir: string,
+): Promise<{ base: string; close: () => Promise<void> }> => {
+  // A trailing slash or /. would make O_NOFOLLOW check the wrong component.
+  const dir = join(saveDir, ".");
   await mkdir(dir, { recursive: true });
   const handle = await open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW).catch((error: unknown) => {
     throw new Error(
@@ -44,6 +50,20 @@ const pinDirectory = async (dir: string): Promise<{ base: string; close: () => P
     }
   }
   return { base: viaProc ? proc : dir, close: () => handle.close() };
+};
+
+const removeStaleTemps = async (base: string): Promise<void> => {
+  const cutoff = Date.now() - TEMP_MAX_AGE_MS;
+  for (const name of await readdir(base)) {
+    if (!TEMP_NAME.test(name)) {
+      continue;
+    }
+    const path = join(base, name);
+    const info = await lstat(path, { throwIfNoEntry: false });
+    if (info?.isFile() && info.mtimeMs < cutoff) {
+      await rm(path, { force: true });
+    }
+  }
 };
 
 const matches = async (path: string, bytes: Uint8Array): Promise<boolean> => {
@@ -85,8 +105,9 @@ const save = async (base: string, name: string, bytes: Uint8Array): Promise<void
 
 /** Saves each file of one read under `dir`; returns where each one landed, in order. */
 export const saveFiles = async (dir: string, artifact: Artifact): Promise<string[]> => {
-  const pinned = await pinDirectory(resolve(dir));
+  const pinned = await pinDirectory(dir);
   try {
+    await removeStaleTemps(pinned.base);
     const saved: string[] = [];
     // The SDK returns files in manifest order, omitting failed downloads.
     for (const [index, entry] of artifact.manifest.entries()) {
