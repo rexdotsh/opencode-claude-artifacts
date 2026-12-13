@@ -33,7 +33,7 @@ export default Plugin.define({
           metadata,
         });
 
-    // OpenCode allows any action no rule names; deleting always asks unless a rule denies it.
+    // Even a blanket allow must not bypass confirmation for a permanent deletion.
     await ctx.permission.hook("evaluate", (event) => {
       if (event.action === DELETE_ACTION && event.effect === "allow") {
         event.effect = "ask";
@@ -48,7 +48,7 @@ export default Plugin.define({
       const options = { namespace: NAMESPACE };
       editor.add({
         name: "read",
-        description: `Read a Claude artifact (a claude.ai/artifact link): its title, version, file list and one file's source, index.html by default, up to ${settings.maxReadChars} characters${settings.saveDir === null ? "" : `; every file is also saved in full under ${settings.saveDir}`}. Use it for every claude.ai artifact link instead of fetching the page.`,
+        description: `Read a Claude artifact's title, version, file list and one file's source. The whole reply is capped at ${settings.maxReadChars} characters${settings.saveDir === null ? "" : `; downloaded files are saved in full under ${settings.saveDir}`}. Use it for claude.ai artifact links instead of fetching the page.`,
         input: inputs.read,
         options,
         execute: async (input, context) => ({ content: await tools.read(input, context.signal) }),

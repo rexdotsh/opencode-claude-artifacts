@@ -6,36 +6,40 @@ An [OpenCode](https://opencode.ai) plugin for Claude artifacts (the pages at `cl
 
 ## Install
 
-Add it to `opencode.json(c)` (global or per project). OpenCode installs it from GitHub:
+Add this to your global or project `opencode.json`. OpenCode V2 installs the plugin from GitHub:
 
-```jsonc
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["github:rexdotsh/opencode-claude-artifacts"]
+}
+```
+
+To configure it, replace that entry with an object. All options are optional. Omit `tokenCommand` to use the environment or login helper.
+
+```json
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
     {
       "package": "github:rexdotsh/opencode-claude-artifacts",
       "options": {
-        // Optional: run once to get the token, without a shell. Here, from 1Password.
         "tokenCommand": ["op", "read", "op://Personal/Claude artifacts token/credential"],
-        // Optional: most characters of a file's text `read` returns (default 20000).
         "maxReadChars": 20000,
-        // Optional: `read` also saves every file of the artifact here, in full.
-        "saveDir": "/absolute/path/for/artifact-files",
-      },
-    },
-  ],
+        "saveDir": "/absolute/path/for/artifact-files"
+      }
+    }
+  ]
 }
 ```
 
-It needs OpenCode 2 (`@opencode/plugin`).
-
 ## Token
 
-The plugin uses a claude.ai OAuth access token, looked up once on first use:
+The plugin uses the first configured source of a claude.ai OAuth access token:
 
-1. `tokenCommand`, if configured: its trimmed stdout.
-2. else `CLAUDE_ARTIFACTS_TOKEN` in OpenCode's environment.
-3. else the file the login helper saves, `~/.config/opencode-claude-artifacts/token`.
+1. `tokenCommand`: a command and its arguments, run without a shell. Its trimmed stdout must be the token. A failed command stops the lookup.
+2. `CLAUDE_ARTIFACTS_TOKEN` in OpenCode's environment.
+3. The login file: `$XDG_CONFIG_HOME/opencode-claude-artifacts/token`, or `~/.config/opencode-claude-artifacts/token` by default.
 
 Mint one with the login helper. It prints a claude.ai link; sign in, approve, and paste back the code the page shows:
 
@@ -44,7 +48,7 @@ bunx github:rexdotsh/opencode-claude-artifacts login           # saves it to the
 bunx github:rexdotsh/opencode-claude-artifacts login --print   # prints it instead, to pipe into a secret store
 ```
 
-The token lasts a year and is never refreshed (a refresh would swap it for an 8-hour one), the same way `claude setup-token` and [kleis](https://github.com/rexdotsh/kleis) mint theirs. When it expires or is revoked, the tools say so: run the login again. The token is never logged or put in a tool's result.
+The helper requests a one-year token and never refreshes it. The plugin caches the token until Claude rejects it. If that happens, update the configured source or log in again. The plugin never logs the token or includes it in tool results.
 
 ## Tools
 
@@ -52,21 +56,40 @@ All under the `claude_artifacts` namespace:
 
 | Tool | Does |
 |---|---|
-| `read` | An artifact's title, version, audience, file list, and one file's source (`index.html` by default). The whole reply stays within `maxReadChars`. With `saveDir`, each downloaded file is saved as `artifact-<uuid>-<version>.<manifest index>-<flattened path>`. Reading the same version reuses identical copies and atomically replaces changed ones, including local edits. The directory must not be a symlink. The SDK limits downloads to 32 MiB per file and 64 MiB per read. |
-| `publish` | Publishes an `.html` file, or a directory with an `index.html` and its assets (dotfiles, `node_modules` and symlinks are left out), as a new artifact or an update to one of yours (`patch` by default, or `replace`) |
+| `read` | Show the title, version, audience, file list and one file's source (`index.html` by default), or a description for binary files. |
+| `publish` | Create an artifact from an `.html` or `.htm` file or a directory with `index.html`. Pass `url` to update one you own. |
 | `list` | Your artifacts, ones shared with you, or both; 50 a page |
 | `versions` | An artifact's version history (owner only) |
-| `unshare` | Makes one of your artifacts private, or stops sharing it with given account UUIDs |
-| `delete` | Deletes one of your artifacts for everyone. It always asks you first |
+| `unshare` | Make an artifact private or remove named grants by account UUID. Removing a named grant does not revoke organization access. |
+| `delete` | Delete an artifact you own for everyone. There is no undo. |
 
-**Sharing can only be narrowed here.** A new artifact is private, and the API refuses any change that gives someone more access to an OAuth sign-in (`oauth_widen`); folders are browser-only too. To share with your organization or with people, use the artifact's **Share** menu on claude.ai.
+**Publishing cannot share with an organization.** A new artifact is private. OAuth can only narrow access (`oauth_widen`). To grant access, use **Share** on claude.ai. Folders are browser-only.
+
+Directory uploads skip hidden entries, `node_modules`, symlinks and unknown file extensions. Updates use `patch` by default, keeping files left out. `replace` makes the upload the whole artifact. The title defaults to the HTML `<title>` or the file or directory name, including on updates.
+
+### Reading and saving
+
+`maxReadChars` caps the **whole reply**, including paths and truncation notes (default 20,000). File and skipped-file listings show up to 50 entries each. Without `saveDir`, only the requested file is fetched.
+
+Set `saveDir` to an absolute directory path to download all files within the SDK limits (32 MiB per file, 64 MiB per read). The directory must not be a symlink. Files are saved in full as `artifact-<uuid>-<version>.<manifest index>-<flattened path>`. Reading the same version reuses identical copies and atomically replaces changed ones, including local edits. Other versions stay on disk.
+
+Each time the plugin opens `saveDir`, it removes abandoned temporary files older than one hour. Only regular files named `.<lowercase UUID v4>.tmp` qualify.
 
 ## Permissions
 
-`delete` asks every time unless a rule denies it. `publish` checks the `claude_artifact_publish` action (allowed by default); to be asked before anything is uploaded:
+`delete` asks every time unless a rule denies `claude_artifact_delete`.
+
+`publish` reads the local files to determine the title, then checks `claude_artifact_publish` before sending anything. The rule and saved approval match one resource containing the target UUID (or `new`), effective mode, absolute path and title. For example:
+
+```text
+target=new&mode=replace&path=%2Fwork%2Freport.html&title=Q3+report
+```
+
+Values use URL form encoding, with literal `*` encoded as `%2A`. Replace old path-only rules, including denials, with patterns for this format. To ask before every upload unless a more specific rule allows it:
 
 ```jsonc
 {
+  "$schema": "https://opencode.ai/config.json",
   "permissions": [{ "action": "claude_artifact_publish", "resource": "*", "effect": "ask" }],
 }
 ```
@@ -74,7 +97,7 @@ All under the `claude_artifacts` namespace:
 ## Development
 
 ```sh
-bun install
+bun install --frozen-lockfile
 bun run check   # format, lint, typecheck, tests
 ```
 

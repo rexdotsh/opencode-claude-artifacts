@@ -10,7 +10,7 @@ An OpenCode V2 plugin (`@opencode/plugin`) that reads, publishes and manages Cla
 | `src/tools.ts` | What each tool does and says; input schemas (Effect Schema, which `@opencode/plugin` takes) |
 | `src/settings.ts`, `src/read-reply.ts`, `src/save.ts` | Read options, capped replies and saving files under `saveDir` |
 | `src/token.ts` | Loads the token once: `tokenCommand`, else `CLAUDE_ARTIFACTS_TOKEN`, else the login file |
-| `src/files.ts` | Collects a local page or directory to publish |
+| `src/files.ts`, `src/directory.ts` | Collects a local page or directory to publish; pins directories for both uploads and saves |
 | `src/login.ts`, `src/cli.ts` | The `opencode-claude-artifacts login` helper |
 
 ## Commands
@@ -26,4 +26,5 @@ An OpenCode V2 plugin (`@opencode/plugin`) that reads, publishes and manages Cla
 - **Destructive actions ask.** `delete` goes through `ctx.permission.assert`, and the plugin's evaluate hook turns its default `allow` into `ask`.
 - **Sharing only narrows.** The API refuses to widen access to an OAuth sign-in, and folders are browser-only; say so rather than trying another way.
 - **Protocol lives in the SDK.** A frame-API fix goes there (and is re-pinned here), never as a second path in this repo.
+- **Git installs run no build steps.** OpenCode installs the plugin through npm. Keep the TypeScript entry points, exact dependency pins and a script-free install (no `build`, `prepare`, `prepack` or install hooks).
 - Code standards, testing and git rules are the SDK's: no `any`, no casts, typed failures, rare comments, tests only for bugs that hurt (a leaked token, an unasked delete, a dotfile published), table-driven, Conventional Commits, no AI attribution trailers, `git diff --cached --stat` before every commit, never commit `.env` or tokens.
