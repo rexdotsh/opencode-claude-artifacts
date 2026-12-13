@@ -1,5 +1,6 @@
-import { chmod, mkdir, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, mkdtempDisposable, rename, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 
 // Claude Code's public OAuth client, and the flow `claude setup-token` uses for a
 // one-year token. A refresh would trade it for a short-lived one, so none is kept.
@@ -13,21 +14,14 @@ const LIFETIME_SECONDS = 365 * 24 * 60 * 60;
 // quietly stop working, so anything under ~10 months is refused.
 const MIN_LIFETIME_SECONDS = 300 * 24 * 60 * 60;
 
-export type Pkce = { verifier: string; challenge: string; state: string };
+type Pkce = { verifier: string; challenge: string; state: string };
 
-const base64Url = (bytes: Uint8Array): string =>
-  btoa(String.fromCharCode(...bytes))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/, "");
-
-export const createPkce = async (): Promise<Pkce> => {
-  const verifier = base64Url(crypto.getRandomValues(new Uint8Array(32)));
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+export const createPkce = (): Pkce => {
+  const verifier = randomBytes(32).toString("base64url");
   return {
     verifier,
-    challenge: base64Url(new Uint8Array(digest)),
-    state: base64Url(crypto.getRandomValues(new Uint8Array(32))),
+    challenge: createHash("sha256").update(verifier).digest("base64url"),
+    state: randomBytes(32).toString("base64url"),
   };
 };
 
@@ -49,9 +43,9 @@ export const parseCode = (input: string, state: string): string | Error => {
   let code: string | null = null;
   let echoed: string | null = null;
   if (/^https?:\/\//.test(value)) {
-    const url = new URL(value);
-    code = url.searchParams.get("code");
-    echoed = url.searchParams.get("state");
+    const url = URL.parse(value);
+    code = url?.searchParams.get("code") ?? null;
+    echoed = url?.searchParams.get("state") ?? null;
   } else {
     const [first = "", second] = value.split("#", 2);
     code = first;
@@ -89,14 +83,17 @@ export const exchangeCode = async (
     }),
     redirect: "error",
     signal: AbortSignal.timeout(30_000),
-  });
+  }).catch(() => null);
+  if (response === null) {
+    return new Error("could not reach Claude for the token exchange; start again");
+  }
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok || !isRecord(body)) {
     return new Error(`the token exchange failed (HTTP ${response.status}); start again`);
   }
   const token = body["access_token"];
   const lifetime = body["expires_in"];
-  if (typeof token !== "string" || token === "") {
+  if (typeof token !== "string" || token === "" || /\s/.test(token)) {
     return new Error("the token exchange returned no access token");
   }
   if (typeof lifetime !== "number" || lifetime < MIN_LIFETIME_SECONDS) {
@@ -110,7 +107,10 @@ export const exchangeCode = async (
 };
 
 export const saveToken = async (path: string, token: string): Promise<void> => {
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  await writeFile(path, `${token}\n`, { mode: 0o600 });
-  await chmod(path, 0o600);
+  const parent = dirname(path);
+  await mkdir(parent, { recursive: true, mode: 0o700 });
+  await using dir = await mkdtempDisposable(join(parent, ".login-"));
+  const temp = join(dir.path, "token");
+  await writeFile(temp, `${token}\n`, { mode: 0o600, flag: "wx" });
+  await rename(temp, path);
 };

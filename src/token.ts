@@ -2,8 +2,11 @@ import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 
 const COMMAND_TIMEOUT_MS = 120_000;
+const execute = promisify(execFile);
+export const LOGIN_COMMAND = "bunx github:rexdotsh/opencode-claude-artifacts login";
 
 /** Where `opencode-claude-artifacts login` saves the token. */
 export const tokenPath = (): string =>
@@ -28,47 +31,42 @@ export type TokenLoader = {
 
 export const tokenSource = (options: Readonly<Record<string, unknown>>): TokenSource | string => {
   const command = options["tokenCommand"];
-  const valid =
-    command === undefined ||
-    (Array.isArray(command) &&
-      command.length > 0 &&
-      command.every((part): part is string => typeof part === "string" && part !== ""));
-  if (!valid) {
+  if (
+    command !== undefined &&
+    (!Array.isArray(command) ||
+      command.length === 0 ||
+      !command.every((part): part is string => typeof part === "string" && part !== ""))
+  ) {
     return 'tokenCommand must be a list of strings, e.g. ["op", "read", "op://Personal/Claude artifacts token/credential"]';
   }
   const env = process.env["CLAUDE_ARTIFACTS_TOKEN"]?.trim();
   return {
-    command: command === undefined ? null : command.map(String),
+    command: command ?? null,
     env: env === undefined || env === "" ? null : env,
     file: tokenPath(),
   };
 };
 
-const run = (command: readonly string[]): Promise<string> =>
-  new Promise((resolve, reject) => {
-    const [file = "", ...args] = command;
-    execFile(
-      file,
-      args,
-      { timeout: COMMAND_TIMEOUT_MS, maxBuffer: 64 * 1024, windowsHide: true },
-      (error, stdout, stderr) => {
-        if (error === null) {
-          resolve(stdout);
-          return;
-        }
-        // Never the command's stdout: it may hold the token.
-        const detail = stderr.trim().replaceAll(/\s+/g, " ").slice(0, 200);
-        reject(new Error(`tokenCommand (${file}) failed${detail === "" ? "" : `: ${detail}`}`));
-      },
-    );
-  });
+const run = async ([file = "", ...args]: readonly string[]): Promise<string> => {
+  try {
+    const { stdout } = await execute(file, args, {
+      timeout: COMMAND_TIMEOUT_MS,
+      maxBuffer: 64 * 1024,
+      windowsHide: true,
+    });
+    return stdout;
+  } catch {
+    // execFile errors can include the arguments and both output streams.
+    throw new Error("tokenCommand failed; check the command and your secret store sign-in");
+  }
+};
 
 const readSavedToken = async (path: string): Promise<string> => {
   try {
     return await readFile(path, "utf8");
   } catch {
     throw new Error(
-      "no Claude artifacts token: set CLAUDE_ARTIFACTS_TOKEN, configure the plugin's tokenCommand, or run `bunx opencode-claude-artifacts login`",
+      `No Claude artifacts token: run \`${LOGIN_COMMAND}\`, set CLAUDE_ARTIFACTS_TOKEN or configure tokenCommand.`,
     );
   }
 };

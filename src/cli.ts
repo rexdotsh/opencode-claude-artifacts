@@ -17,7 +17,7 @@ if (args[0] !== "login" || args.slice(1).some((arg) => arg !== "--print")) {
 }
 const print = args.includes("--print");
 
-const pkce = await createPkce();
+const pkce = createPkce();
 console.error(`Open this link, sign in to claude.ai, and approve:\n\n${authorizeUrl(pkce)}\n`);
 const prompt = createInterface({ input: process.stdin, output: process.stderr });
 const pasted = await prompt.question("Paste the code it shows: ");

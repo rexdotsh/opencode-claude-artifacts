@@ -17,7 +17,7 @@ import { Schema } from "effect";
 import { localFiles } from "./files.js";
 import { saveFiles } from "./save.js";
 import type { ReadSettings } from "./settings.js";
-import type { TokenLoader } from "./token.js";
+import { LOGIN_COMMAND, type TokenLoader } from "./token.js";
 
 export const DELETE_ACTION = "claude_artifact_delete";
 const PUBLISH_ACTION = "claude_artifact_publish";
@@ -160,7 +160,7 @@ export const createTools = (
     if (result.reason === "unauthorized") {
       tokens.forget();
       throw new ToolFailure(
-        "Your Claude artifacts token has expired or was revoked; run `bunx opencode-claude-artifacts login` (or update the secret your tokenCommand reads).",
+        `Claude rejected the token. Run \`${LOGIN_COMMAND}\` or update CLAUDE_ARTIFACTS_TOKEN or tokenCommand.`,
       );
     }
     throw new ToolFailure(failureText(result));
