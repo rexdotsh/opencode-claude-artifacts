@@ -1,6 +1,6 @@
 {
   "name": "opencode-claude-artifacts",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "OpenCode plugin: read, publish and manage Claude artifacts (claude.ai frames)",
   "repository": "github:rexdotsh/opencode-claude-artifacts",
   "bin": {
