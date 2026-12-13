@@ -1,5 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import { lstat, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -8,6 +8,7 @@ import type { TokenLoader } from "./token.js";
 import { createTools } from "./tools.js";
 
 const UUID = "910c7c04-23f9-4619-a3e4-783082623ba8";
+const VERSION = "1796000000-abcd";
 const tokens: TokenLoader = { get: async () => "token", forget: () => undefined };
 const signal = new AbortController().signal;
 const dirs: string[] = [];
@@ -23,7 +24,7 @@ const serve = (files: Record<string, string>): void => {
     const url = new URL(input);
     if (url.hostname === "api.anthropic.com") {
       return Response.json({
-        ver: "1796000000-abcd",
+        ver: VERSION,
         title: "Q3",
         assetToken: "asset",
         files: Object.keys(files).map((path) => ({ path, contentType: "text/plain" })),
@@ -41,46 +42,54 @@ afterEach(async () => {
 
 test("names stay flat and inside the save directory", () => {
   for (const path of ["../../etc/passwd", "a/b/c.js", "..", "x\\..\\y"]) {
-    const name = savedName(UUID, 0, path);
-    expect(name).toStartWith(`artifact-${UUID}-0-`);
+    const name = savedName(UUID, VERSION, "r1", 0, path);
+    expect(name).toStartWith(`artifact-${UUID}-${VERSION}-r1-0-`);
     expect(name).not.toContain("/");
     expect(name).not.toContain("\\");
   }
 });
 
-test("read saves every file and replaces a symlink at a saved name instead of writing through it", async () => {
+test("two reads of the same version save side by side, never over each other", async () => {
   const dir = await scratch();
-  const outside = join(await scratch(), "victim.txt");
-  await writeFile(outside, "untouched");
-  await symlink(outside, join(dir, savedName(UUID, 1, "data/a.txt")));
   serve({ "index.html": "page", "data/a.txt": "data" });
+  const tools = createTools(tokens, "/tmp", { maxReadChars: 5000, saveDir: dir });
+  const first = await tools.read({ url: UUID }, signal);
+  const second = await tools.read({ url: UUID }, signal);
+  const names = await readdir(dir);
+  expect(names).toHaveLength(4);
+  expect(names.every((name) => name.startsWith(`artifact-${UUID}-${VERSION}-`))).toBe(true);
+  for (const out of [first, second]) {
+    const where = /saved: (\S+a\.txt)/.exec(out)?.[1] ?? "";
+    expect(await readFile(where, "utf8")).toBe("data");
+  }
+});
 
-  const out = await createTools(tokens, "/tmp", { maxReadChars: 100, saveDir: dir }).read(
-    { url: UUID },
-    signal,
-  );
-
-  expect(await readFile(outside, "utf8")).toBe("untouched");
-  const saved = join(dir, savedName(UUID, 1, "data/a.txt"));
-  expect((await lstat(saved)).isSymbolicLink()).toBe(false);
-  expect(await readFile(saved, "utf8")).toBe("data");
-  expect((await readdir(dir)).toSorted()).toEqual(
-    [savedName(UUID, 0, "index.html"), savedName(UUID, 1, "data/a.txt")].toSorted(),
-  );
-  expect(out).toContain(`saved: ${saved}`);
+test("a save directory that is a symlink is refused, and nothing is written through it", async () => {
+  const target = await scratch();
+  const link = join(await scratch(), "data");
+  await symlink(target, link);
+  serve({ "index.html": "page" });
+  const error = await createTools(tokens, "/tmp", { maxReadChars: 5000, saveDir: link })
+    .read({ url: UUID }, signal)
+    .catch((caught: unknown) => String(caught));
+  expect(error).toContain("must be a real directory");
+  expect(await readdir(target)).toEqual([]);
 });
 
 test.each([
-  ["without a save directory", null, "[cut: the first 10 of 26 characters]"],
+  ["without a save directory", null, "characters]"],
   ["with one", "dir", "the whole file is"],
-])("long text is cut %s", async (_name, saveDir, note) => {
-  serve({ "index.html": "abcdefghijklmnopqrstuvwxyz" });
+])("the whole reply stays within maxReadChars %s", async (_name, saveDir, note) => {
+  const files = Object.fromEntries(
+    Array.from({ length: 120 }, (_, i) => [`assets/file-${i}.txt`, "x"]),
+  );
+  serve({ "index.html": "a".repeat(5000), ...files });
   const dir = saveDir === null ? null : await scratch();
-  const out = await createTools(tokens, "/tmp", { maxReadChars: 10, saveDir: dir }).read(
+  const out = await createTools(tokens, "/tmp", { maxReadChars: 3000, saveDir: dir }).read(
     { url: UUID },
     signal,
   );
-  expect(out).toContain("abcdefghij\n[cut");
-  expect(out).not.toContain("abcdefghijk");
+  expect(out.length).toBeLessThanOrEqual(3000);
+  expect(out).toContain("[cut: the first");
   expect(out).toContain(note);
 });
