@@ -1,5 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import { mkdtemp, readdir, readFile, rm, symlink } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -42,26 +42,37 @@ afterEach(async () => {
 
 test("names stay flat and inside the save directory", () => {
   for (const path of ["../../etc/passwd", "a/b/c.js", "..", "x\\..\\y"]) {
-    const name = savedName(UUID, VERSION, "r1", 0, path);
-    expect(name).toStartWith(`artifact-${UUID}-${VERSION}-r1-0-`);
+    const name = savedName(UUID, VERSION, 0, path);
     expect(name).not.toContain("/");
     expect(name).not.toContain("\\");
   }
 });
 
-test("two reads of the same version save side by side, never over each other", async () => {
+test("repeated reads write each file once and replace only changed copies", async () => {
   const dir = await scratch();
-  serve({ "index.html": "page", "data/a.txt": "data" });
-  const tools = createTools(tokens, "/tmp", { maxReadChars: 5000, saveDir: dir });
+  const files = { "data_a.txt": "flat", "data/a.txt": "data" };
+  serve(files);
+  const tools = createTools(tokens, dir, { maxReadChars: 5000, saveDir: dir });
   const first = await tools.read({ url: UUID }, signal);
-  const second = await tools.read({ url: UUID }, signal);
   const names = await readdir(dir);
-  expect(names).toHaveLength(4);
-  expect(names.every((name) => name.startsWith(`artifact-${UUID}-${VERSION}-`))).toBe(true);
-  for (const out of [first, second]) {
-    const where = /saved: (\S+a\.txt)/.exec(out)?.[1] ?? "";
-    expect(await readFile(where, "utf8")).toBe("data");
+  expect(names).toHaveLength(2);
+  const paths = names.map((name) => join(dir, name));
+  for (const path of paths) {
+    expect(first).toContain(path);
+    await utimes(path, 1, 1);
   }
+  const second = await tools.read({ url: UUID }, signal);
+  expect(await readdir(dir)).toHaveLength(2);
+  for (const path of paths) {
+    expect(second).toContain(path);
+    expect((await stat(path)).mtimeMs).toBe(1000);
+  }
+  await writeFile(paths[0] ?? "", "edit");
+  await tools.read({ url: UUID }, signal);
+  expect((await Promise.all(paths.map((path) => readFile(path, "utf8")))).toSorted()).toEqual([
+    "data",
+    "flat",
+  ]);
 });
 
 test("a save directory that is a symlink is refused, and nothing is written through it", async () => {

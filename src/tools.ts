@@ -175,10 +175,7 @@ export const createTools = (
           ...(settings.saveDir === null && { select: (file) => file.path === path }),
         }),
       );
-      const saved =
-        settings.saveDir === null
-          ? []
-          : await saveFiles(settings.saveDir, artifact, artifact.files);
+      const saved = settings.saveDir === null ? [] : await saveFiles(settings.saveDir, artifact);
       const savedAt = new Map(artifact.files.map((file, index) => [file.path, saved[index]]));
       const listing = artifact.manifest.map((file) => {
         const where = savedAt.get(file.path);

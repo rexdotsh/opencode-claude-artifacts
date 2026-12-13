@@ -1,27 +1,15 @@
 import { constants } from "node:fs";
 import { mkdir, open, realpath, rename, rm, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
-import type { ArtifactFile } from "claude-artifacts-sdk";
+import type { Artifact, ArtifactFile } from "claude-artifacts-sdk";
 
 const NAME_MAX = 200;
-const { O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_RDONLY, O_WRONLY } = constants;
+const { O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } = constants;
 
-/**
- * A flat file name for one file of one read: no directories, so no traversal, and
- * the version and read ID keep two reads, even of the same version, apart.
- */
-export const savedName = (
-  uuid: string,
-  version: string,
-  readId: string,
-  index: number,
-  path: string,
-): string =>
-  `artifact-${uuid}-${version}-${readId}-${index}-${path.replaceAll(/[^\w.-]/g, "_")}`.slice(
-    0,
-    NAME_MAX,
-  );
+// Version IDs can contain hyphens but not dots. Keep the index before the lossy path.
+export const savedName = (uuid: string, version: string, index: number, path: string): string =>
+  `artifact-${uuid}-${version}.${index}-${path.replaceAll(/[^\w.-]/g, "_")}`.slice(0, NAME_MAX);
 
 const bytesOf = (file: ArtifactFile): Uint8Array =>
   file.encoding === "utf8" ? new TextEncoder().encode(file.text) : file.bytes;
@@ -58,18 +46,37 @@ const pinDirectory = async (dir: string): Promise<{ base: string; close: () => P
   return { base: viaProc ? proc : dir, close: () => handle.close() };
 };
 
-// A fresh temp file that refuses to follow a link, renamed into place once
-// complete, so a reader never sees a half-written file.
-const writeNew = async (base: string, name: string, bytes: Uint8Array): Promise<void> => {
-  const temp = join(base, `.${name.slice(0, 150)}.${crypto.randomUUID()}.tmp`);
+const matches = async (path: string, bytes: Uint8Array): Promise<boolean> => {
+  try {
+    const handle = await open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    try {
+      const info = await handle.stat();
+      return info.isFile() && info.size === bytes.length && (await handle.readFile()).equals(bytes);
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    if (codeOf(error) === "ENOENT" || codeOf(error) === "ELOOP") {
+      return false;
+    }
+    throw error;
+  }
+};
+
+const save = async (base: string, name: string, bytes: Uint8Array): Promise<void> => {
+  const target = join(base, name);
+  if (await matches(target, bytes)) {
+    return;
+  }
+  const temp = join(base, `.${crypto.randomUUID()}.tmp`);
   const handle = await open(temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o644);
   try {
-    await handle.writeFile(bytes);
-  } finally {
-    await handle.close();
-  }
-  try {
-    await rename(temp, join(base, name));
+    try {
+      await handle.writeFile(bytes);
+    } finally {
+      await handle.close();
+    }
+    await rename(temp, target);
   } catch (error) {
     await rm(temp, { force: true });
     throw error;
@@ -77,18 +84,18 @@ const writeNew = async (base: string, name: string, bytes: Uint8Array): Promise<
 };
 
 /** Saves each file of one read under `dir`; returns where each one landed, in order. */
-export const saveFiles = async (
-  dir: string,
-  artifact: { uuid: string; version: string },
-  files: readonly ArtifactFile[],
-): Promise<string[]> => {
-  const readId = crypto.randomUUID().slice(0, 8);
-  const pinned = await pinDirectory(dir);
+export const saveFiles = async (dir: string, artifact: Artifact): Promise<string[]> => {
+  const pinned = await pinDirectory(resolve(dir));
   try {
     const saved: string[] = [];
-    for (const [index, file] of files.entries()) {
-      const name = savedName(artifact.uuid, artifact.version, readId, index, file.path);
-      await writeNew(pinned.base, name, bytesOf(file));
+    // The SDK returns files in manifest order, omitting failed downloads.
+    for (const [index, entry] of artifact.manifest.entries()) {
+      const file = artifact.files[saved.length];
+      if (file?.path !== entry.path) {
+        continue;
+      }
+      const name = savedName(artifact.uuid, artifact.version, index, file.path);
+      await save(pinned.base, name, bytesOf(file));
       saved.push(join(dir, name));
     }
     return saved;
