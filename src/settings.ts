@@ -1,7 +1,7 @@
 import { isAbsolute } from "node:path";
 
 export type ReadSettings = {
-  /** Most characters of a file's text a `read` returns. */
+  /** Limit on the whole reply, including the listing and truncation notes. */
   maxReadChars: number;
   /** Where `read` saves every file it fetches; null to return text only. */
   saveDir: string | null;

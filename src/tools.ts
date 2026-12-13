@@ -1,7 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 
 import {
-  type Artifact,
   deleteArtifact,
   type Failure,
   listArtifacts,
@@ -15,7 +14,7 @@ import {
 import { Schema } from "effect";
 
 import { localFiles } from "./files.js";
-import { saveFiles } from "./save.js";
+import { readReply } from "./read-reply.js";
 import type { ReadSettings } from "./settings.js";
 import { LOGIN_COMMAND, type TokenLoader } from "./token.js";
 
@@ -99,59 +98,16 @@ export type Assert = (
   metadata: Record<string, string>,
 ) => Promise<void>;
 
-const LISTED = 50;
-
-/** At most LISTED lines, then how many more there are. */
-const listed = (lines: readonly string[]): string[] =>
-  lines.length <= LISTED
-    ? [...lines]
-    : [...lines.slice(0, LISTED), `…and ${lines.length - LISTED} more`];
-
-const NOTE_ROOM = 400;
-
-/**
- * The read's reply within `max` characters: the file's text gets what the
- * header and listing leave, and whatever is cut says so.
- */
-const bounded = (
-  max: number,
-  parts: { head: string; title: string; text: string; savedAt: string | undefined },
-): string => {
-  const head =
-    parts.head.length <= max / 2
-      ? parts.head
-      : `${parts.head.slice(0, Math.floor(max / 2))}\n[listing cut]\n`;
-  const room = Math.max(0, max - head.length - parts.title.length - NOTE_ROOM);
-  const text =
-    parts.text.length <= room
-      ? parts.text
-      : `${parts.text.slice(0, room)}\n[cut: the first ${room} of ${parts.text.length} characters${parts.savedAt === undefined ? "" : `; the whole file is ${parts.savedAt}`}]`;
-  const reply = `${head}\n${parts.title}\n${text}`;
-  return reply.length <= max
-    ? reply
-    : `${reply.slice(0, Math.max(0, max - 30))}\n[reply cut]`.slice(0, max);
-};
-
-const kib = (bytes: number | null): string =>
-  bytes === null ? "" : `${Math.ceil(bytes / 1024)} KiB`;
-
 const describeSharing = (sharing: Sharing): string =>
   sharing.audience === "owner"
     ? "Private: only you can open it."
     : `Shared with ${sharing.audience === "users" ? "named people" : sharing.audience}${sharing.people.length > 0 ? ` (${sharing.people.join(", ")})` : ""}.`;
-
-const header = (artifact: Artifact): string =>
-  [
-    `"${artifact.title ?? "Untitled"}", version ${artifact.version}; ${artifact.audience ?? "unknown"} audience, your role ${artifact.role ?? "unknown"}`,
-    artifact.url,
-  ].join("\n");
 
 export const createTools = (
   tokens: TokenLoader,
   directory: string,
   settings: ReadSettings,
 ): Tools => {
-  // Every call gets the token once and turns a failure into the error the model sees.
   const call = async <T>(run: (token: string) => Promise<Result<T>>): Promise<{ ok: true } & T> => {
     const result = await run(await tokens.get());
     if (result.ok) {
@@ -168,44 +124,13 @@ export const createTools = (
 
   return {
     read: async ({ url: id, path = "index.html" }, signal) => {
-      // With a save directory every file is fetched and saved; otherwise only the one asked for.
       const { artifact } = await call((token) =>
         readArtifact(token, id, {
           signal,
           ...(settings.saveDir === null && { select: (file) => file.path === path }),
         }),
       );
-      const saved = settings.saveDir === null ? [] : await saveFiles(settings.saveDir, artifact);
-      const savedAt = new Map(artifact.files.map((file, index) => [file.path, saved[index]]));
-      const listing = artifact.manifest.map((file) => {
-        const where = savedAt.get(file.path);
-        return `- ${file.path}  ${file.contentType ?? "?"}  ${kib(file.size)}${where === undefined ? "" : `  saved: ${where}`}`.trimEnd();
-      });
-      const notRead =
-        settings.saveDir === null
-          ? []
-          : artifact.skipped.map((file) => `- ${file.path}: ${file.reason}`);
-      const file = artifact.files.find((candidate) => candidate.path === path);
-      const skipped = artifact.skipped.find((candidate) => candidate.path === path);
-      return bounded(settings.maxReadChars, {
-        head: [
-          header(artifact),
-          `Files (${listing.length}):`,
-          ...listed(listing),
-          ...(notRead.length === 0 ? [] : ["Not read:", ...listed(notRead)]),
-          "",
-        ].join("\n"),
-        title: `--- ${path}${file === undefined ? "" : ` (${file.from})`} ---`,
-        text:
-          file === undefined
-            ? skipped === undefined
-              ? `${path} isn't one of its files.`
-              : `${path} wasn't read (${skipped.reason}).`
-            : file.encoding === "utf8"
-              ? file.text
-              : `${path} is binary (${file.contentType ?? "unknown type"}, ${kib(file.bytes.byteLength)}).`,
-        savedAt: savedAt.get(path),
-      });
+      return readReply(artifact, path, settings);
     },
 
     publish: async ({ path, url: id, title, mode }, signal, assert) => {
