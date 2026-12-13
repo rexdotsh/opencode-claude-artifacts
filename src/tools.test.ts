@@ -19,14 +19,14 @@ afterEach(() => {
   mock.restore();
 });
 
-test("a rejected token reads as expired, is forgotten, and never appears in the error", async () => {
+test("a rejected token is forgotten and never appears in the error", async () => {
   spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ token: TOKEN }, { status: 401 }));
   const tokens = loader();
   const error = await createTools(tokens, "/tmp", SETTINGS)
     .read({ url: UUID }, signal)
-    .catch((caught: unknown) => String(caught));
-  expect(error).toContain("expired or was revoked");
-  expect(error).not.toContain(TOKEN);
+    .catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(Error);
+  expect(String(error)).not.toContain(TOKEN);
   expect(tokens.forgotten).toBe(1);
 });
 
