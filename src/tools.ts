@@ -1,10 +1,11 @@
-import { isAbsolute, resolve } from "node:path";
+import { resolve } from "node:path";
 
 import {
   deleteArtifact,
   type Failure,
   listArtifacts,
   listVersions,
+  parseArtifactRef,
   publishArtifact,
   readArtifact,
   type Result,
@@ -19,7 +20,7 @@ import type { ReadSettings } from "./settings.js";
 import { LOGIN_COMMAND, type TokenLoader } from "./token.js";
 
 export const DELETE_ACTION = "claude_artifact_delete";
-const PUBLISH_ACTION = "claude_artifact_publish";
+export const PUBLISH_ACTION = "claude_artifact_publish";
 const NOT_SHARED =
   "New artifacts are private, and the API can't share them more widely: share one with your organization or people from its Share menu on claude.ai.";
 
@@ -134,30 +135,39 @@ export const createTools = (
     },
 
     publish: async ({ path, url: id, title, mode }, signal, assert) => {
-      const absolute = isAbsolute(path) ? path : resolve(directory, path);
-      await assert(PUBLISH_ACTION, absolute, id === undefined ? {} : { url: id });
+      const target = id === undefined ? "new" : parseArtifactRef(id)?.uuid;
+      if (target === undefined) {
+        throw new ToolFailure("not a claude.ai artifact link or id");
+      }
+      const absolute = resolve(directory, path);
       const local = await localFiles(absolute);
       if (typeof local === "string") {
         throw new ToolFailure(local);
       }
+      const publishMode = mode ?? (target === "new" ? "replace" : "patch");
+      const publishTitle = title ?? local.title;
+      const details = { target, mode: publishMode, path: absolute, title: publishTitle };
+      // A saved resource is a wildcard pattern. URLSearchParams escapes '?' but leaves '*' intact.
+      const resource = new URLSearchParams(details).toString().replaceAll("*", "%2A");
+      await assert(PUBLISH_ACTION, resource, details);
       const { published } = await call((token) =>
         publishArtifact(
           token,
           {
-            ...(id !== undefined && { id }),
-            ...(mode !== undefined && { mode }),
-            title: title ?? local.title,
+            ...(target !== "new" && { id: target }),
+            mode: publishMode,
+            title: publishTitle,
             files: local.files,
           },
           { signal },
         ),
       );
       return [
-        `${id === undefined ? "Published" : "Updated"} ${published.url} (version ${published.version ?? "?"}), ${local.files.length} file(s).`,
+        `${target === "new" ? "Published" : "Updated"} ${published.url} (version ${published.version ?? "?"}), ${local.files.length} file(s).`,
         ...(local.skipped.length > 0
           ? ["Left out:", ...local.skipped.map((file) => `- ${file}`)]
           : []),
-        ...(id === undefined ? [NOT_SHARED] : []),
+        ...(target === "new" ? [NOT_SHARED] : []),
       ].join("\n");
     },
 
@@ -206,18 +216,15 @@ export const createTools = (
         url: artifact.url,
         title: artifact.title ?? "Untitled",
       });
-      await call((token) => deleteArtifact(token, artifact.url, { signal }));
+      await call((token) => deleteArtifact(token, artifact.uuid, { signal }));
       return `Deleted "${artifact.title ?? "Untitled"}" (${artifact.url}).`;
     },
   };
 };
 
 const failureText = (failure: Failure): string => {
-  if (failure.reason === "not_found" || failure.reason === "link_only") {
-    return `That artifact can't be read with this account: ${failure.message}.`;
-  }
   if (failure.reason === "rate_limited" && failure.retryAfterSeconds !== null) {
     return `${failure.message}; retry in ${failure.retryAfterSeconds}s.`;
   }
-  return `${failure.message}.`;
+  return failure.message;
 };

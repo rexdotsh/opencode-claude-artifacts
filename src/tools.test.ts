@@ -1,7 +1,10 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { mkdtempDisposable, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import type { TokenLoader } from "./token.js";
-import { createTools } from "./tools.js";
+import { type Assert, createTools } from "./tools.js";
 
 const TOKEN = "sk-ant-oat01-secret-token";
 const UUID = "910c7c04-23f9-4619-a3e4-783082623ba8";
@@ -34,24 +37,68 @@ test.each([
   ["approved", true, ["GET", "DELETE"]],
   ["refused", false, ["GET"]],
 ])("a delete the user %s", async (_name, approved, methods) => {
-  const sent: string[] = [];
-  spyOn(globalThis, "fetch").mockImplementation((async (
-    _url: RequestInfo | URL,
-    init?: RequestInit,
-  ) => {
-    sent.push(init?.method ?? "GET");
-    return init?.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json(boot);
-  }) as typeof fetch);
+  const sent = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json(boot))
+    .mockResolvedValue(new Response(null, { status: 204 }));
+  const denied = new Error("rejected");
   const asked: string[] = [];
   const assert = async (action: string, resource: string): Promise<void> => {
     asked.push(`${action} ${resource}`);
     if (!approved) {
-      throw new Error("rejected");
+      throw denied;
     }
   };
-  await createTools(loader(), "/tmp", SETTINGS)
+  const result = await createTools(loader(), ".", SETTINGS)
     .delete({ url: UUID }, signal, assert)
-    .catch(() => undefined);
+    .catch((error: unknown) => error);
+  if (approved) {
+    expect(typeof result).toBe("string");
+  } else {
+    expect(result).toBe(denied);
+  }
   expect(asked).toEqual([`claude_artifact_delete ${UUID}`]);
-  expect(sent).toEqual(methods);
+  expect(sent.mock.calls.map(([, init]) => init?.method)).toEqual(methods);
+  for (const [url] of sent.mock.calls) {
+    expect(new URL(url instanceof Request ? url.url : url).pathname).toEndWith(`/${UUID}`);
+  }
+});
+
+test("one approved publish cannot authorize a different target, mode, file or title", async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), "publish-"));
+  const path = "private.html";
+  const page = "<title>Q3 *? &amp; details</title>";
+  await Promise.all([
+    writeFile(join(dir.path, path), page),
+    writeFile(join(dir.path, "other.html"), page),
+  ]);
+  const sent = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json(boot))
+    .mockResolvedValueOnce(Response.json({ slug: UUID, version: "v2" }))
+    .mockRejectedValue(new Error("unexpected upload"));
+  const denied = new Error("denied");
+  let approved: string | undefined;
+  const assert: Assert = async (action, resource) => {
+    expect(action).toBe("claude_artifact_publish");
+    expect(resource).not.toMatch(/[?*]/);
+    approved ??= resource;
+    if (resource !== approved) {
+      throw denied;
+    }
+  };
+  const tools = createTools(loader(), dir.path, SETTINGS);
+  const url = `https://claude.ai/artifact/${UUID}`;
+  await tools.publish({ path, url }, signal, assert);
+  expect(sent.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "POST"]);
+  sent.mockClear();
+  for (const input of [
+    { path, url: "910c7c04-23f9-4619-a3e4-783082623ba9" },
+    { path },
+    { path, url, mode: "replace" },
+    { path: "other.html", url },
+    { path, url, title: "other" },
+  ] satisfies Parameters<typeof tools.publish>[0][]) {
+    const result = await tools.publish(input, signal, assert).catch((error: unknown) => error);
+    expect(result).toBe(denied);
+  }
+  expect(sent).not.toHaveBeenCalled();
 });
