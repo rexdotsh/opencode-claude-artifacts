@@ -2,7 +2,7 @@ import { Plugin } from "@opencode/plugin";
 
 import { readSettings } from "./settings.js";
 import { createTokenLoader, tokenSource } from "./token.js";
-import { type Assert, createTools, DELETE_ACTION, inputs } from "./tools.js";
+import { type Assert, createTools, DELETE_ACTION, inputs, PUBLISH_ACTION } from "./tools.js";
 
 const NAMESPACE = "claude_artifacts";
 
@@ -29,6 +29,7 @@ export default Plugin.define({
           source: { type: "tool", messageID: context.messageID, id: context.id },
           action,
           resources: [resource],
+          ...(action === PUBLISH_ACTION && { save: [resource] }),
           metadata,
         });
 

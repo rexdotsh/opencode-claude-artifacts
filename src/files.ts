@@ -4,6 +4,8 @@ import { basename, join, posix } from "node:path";
 
 import { contentTypeForPath, type PublishFile } from "claude-artifacts-sdk";
 
+import { withDirectory } from "./directory.js";
+
 type Selection = {
   files: (PublishFile & { content: Uint8Array })[];
   skipped: string[];
@@ -24,27 +26,29 @@ const readLocal = async (path: string): Promise<Uint8Array> => {
   return await file.readFile();
 };
 
-const walk = async (root: string, subdir: string, out: Selection): Promise<void> => {
-  const entries = await readdir(join(root, subdir), { withFileTypes: true });
-  for (const entry of entries.toSorted((a, b) => a.name.localeCompare(b.name))) {
-    if (entry.name.startsWith(".") || entry.name === "node_modules") {
-      continue;
-    }
-    const path = posix.join(subdir, entry.name);
-    if (entry.isSymbolicLink()) {
-      out.skipped.push(`${path} (a symlink; copy the file in instead)`);
-    } else if (entry.isDirectory()) {
-      await walk(root, path, out);
-    } else if (entry.isFile()) {
-      const contentType = contentTypeForPath(path);
-      if (contentType === null) {
-        out.skipped.push(`${path} (no content type for its extension)`);
-      } else {
-        out.files.push({ path, content: await readLocal(join(root, path)), contentType });
+const walk = (dir: string, subdir: string, out: Selection): Promise<void> =>
+  withDirectory(dir, async (base) => {
+    const entries = await readdir(base, { withFileTypes: true });
+    for (const entry of entries.toSorted((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.name.startsWith(".") || entry.name === "node_modules") {
+        continue;
+      }
+      const path = posix.join(subdir, entry.name);
+      const child = join(base, entry.name);
+      if (entry.isSymbolicLink()) {
+        out.skipped.push(`${path} (a symlink; copy the file in instead)`);
+      } else if (entry.isDirectory()) {
+        await walk(child, path, out);
+      } else if (entry.isFile()) {
+        const contentType = contentTypeForPath(path);
+        if (contentType === null) {
+          out.skipped.push(`${path} (no content type for its extension)`);
+        } else {
+          out.files.push({ path, content: await readLocal(child), contentType });
+        }
       }
     }
-  }
-};
+  });
 
 export const localFiles = async (
   path: string,

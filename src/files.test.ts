@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtempDisposable, symlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtempDisposable, rename, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { withDirectory } from "./directory.js";
 import { localFiles } from "./files.js";
 
 test("directory uploads exclude hidden assets, dependencies, symlinks and unknown extensions", async () => {
@@ -38,3 +40,20 @@ test("a symlink cannot supply the required page, directly or in a directory", as
     expect(typeof (await localFiles(path))).toBe("string");
   }
 });
+
+test.if(existsSync("/proc/self/fd"))(
+  "swapping an open directory for a link cannot redirect a nested upload",
+  async () => {
+    await using dir = await mkdtempDisposable(join(tmpdir(), "site-"));
+    const site = join(dir.path, "site");
+    const outside = join(dir.path, "outside");
+    await Promise.all([mkdir(site), mkdir(outside)]);
+    await writeFile(join(site, "index.html"), "<title>site</title>");
+    await writeFile(join(outside, "index.html"), "<title>private</title>");
+    await withDirectory(site, async (base) => {
+      await rename(site, join(dir.path, "moved"));
+      await symlink(outside, site);
+      expect(await localFiles(join(base, "index.html"))).toMatchObject({ title: "site" });
+    });
+  },
+);
